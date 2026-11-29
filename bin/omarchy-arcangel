@@ -1,0 +1,319 @@
+#!/bin/bash
+
+# omarchy:summary=Run ArcAngel (Inkling 2 Mini on Intel Arc) and open a coding agent on it
+# omarchy:args=snapshot | setup vram|offload | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log
+# omarchy:hidden=true
+
+# The backend of the ArcAngel bar widget. ArcAngel itself does the work: its install.sh builds the engine for the card,
+# downloads and checks the weights and writes the `arcangel` systemd user service; run.sh serves an OpenAI API on
+# 127.0.0.1. This file reads that setup, the card's sensors and the server's /stats, and prints what the widget draws
+# (`snapshot`). Starting and stopping are the user's own systemd service, so nothing here runs as root; setup opens a
+# terminal and runs install.sh, which asks for sudo itself when it needs packages.
+
+set -euo pipefail
+shopt -s nullglob
+exec </dev/null
+
+TARGET=$(readlink -f -- "${BASH_SOURCE[0]}")
+PANEL=${TARGET%/bin/*}
+VERSION=$(jq -r '.version // ""' "$PANEL/manifest.json" 2>/dev/null || echo "")
+SYS=${ARCANGEL_SYSFS:-/sys}
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/arcangel
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}/arcangel/arcangel.env
+UNIT=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/arcangel.service
+UPSTREAM=https://github.com/itstxl/arcangel
+# agents that speak the OpenAI chat-completions API ArcAngel serves (Claude Code and Codex need the Anthropic and
+# Responses APIs, which ArcAngel does not serve)
+AGENTS=(opencode pi omp crush hermes)
+umask 077
+mkdir -p "$STATE"
+SETTINGS=$STATE/settings.json
+LOG=$STATE/log
+
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+say() { printf '%s %s\n' "$(now)" "$*" >>"$LOG"; }
+die() { printf 'arcangel: %s\n' "$*" >&2; exit 1; }
+
+setting() { jq -r --arg k "$1" '.[$k] // empty' "$SETTINGS" 2>/dev/null || true; }
+
+# env KEY: a value from ArcAngel's config, as install.sh wrote it (KEY=VALUE lines; nothing in it is run)
+env_get() { [[ -f $CONF ]] && sed -n "s/^$1=//p" "$CONF" | tail -1 || true; }
+
+# the arcangel checkout: the setting, else the one the service runs, else ~/.local/src/arcangel; "" when none has cards.tsv
+repo() {
+  local r
+  for r in "$(setting repo)" "$(sed -n 's|^ExecStart=\(.*\)/server/run\.sh.*|\1|p' "$UNIT" 2>/dev/null | head -1)" "$HOME/.local/src/arcangel"; do
+    [[ -n $r && -f $r/cards.tsv && -x $r/install.sh ]] && { echo "$r"; return; }
+  done
+}
+
+profiles() { grep -v '^#' "$1/cards.tsv" | grep -v '^[[:space:]]*$'; }
+
+# the cards.tsv profile that matches an Intel display device, the way install.sh detects it
+detect() {
+  local gpus id match
+  gpus=$(lspci -nn 2>/dev/null | grep -Ei 'vga|display|3d' | grep -i '8086:' || true)
+  [[ -n $gpus ]] || return 0
+  while IFS=$'\t' read -r id _ _ _ _ _ _ match _; do
+    grep -Eqi -- "$match" <<<"$gpus" && { echo "$id"; return; }
+  done < <(profiles "$1")
+}
+
+# the card's PCI folder in sysfs: the first device the xe driver has
+card_dev() {
+  local c
+  for c in "$SYS"/class/drm/card[0-9]*; do
+    [[ $(readlink -f "$c/device/driver" 2>/dev/null) == */xe ]] && { readlink -f "$c/device"; return; }
+  done
+}
+
+# hw: {temp, vramTemp, power, fan} from the card's hwmon. Power is the card's energy counter over the time since
+# the last snapshot, kept in the state folder.
+hw() {
+  local d h f l t=null vt=null p=null fan=null e now_ns prev
+  d=$(card_dev)
+  [[ -n $d ]] || { echo '{}'; return; }
+  for h in "$d"/hwmon/hwmon*; do
+    for f in "$h"/temp*_label; do
+      l=$(<"$f")
+      [[ $l == pkg ]] && t=$(($(<"${f%_label}_input") / 1000))
+      [[ $l == vram ]] && vt=$(($(<"${f%_label}_input") / 1000))
+    done
+    for f in "$h"/energy*_label; do
+      [[ $(<"$f") == card ]] || continue
+      e=$(<"${f%_label}_input")
+      now_ns=$(date +%s%N)
+      prev=$(cat "$STATE/energy" 2>/dev/null || true)
+      if [[ $prev =~ ^([0-9]+)\ ([0-9]+)$ ]] && ((now_ns > BASH_REMATCH[2] && e >= BASH_REMATCH[1])); then
+        # microjoules over nanoseconds, in watts
+        p=$(((e - BASH_REMATCH[1]) * 1000 / (now_ns - BASH_REMATCH[2])))
+      fi
+      echo "$e $now_ns" >"$STATE/energy"
+    done
+    [[ -r $h/fan1_input ]] && fan=$(<"$h/fan1_input")
+  done
+  jq -nc --argjson t "$t" --argjson vt "$vt" --argjson p "$p" --argjson fan "$fan" '{temp: $t, vramTemp: $vt, power: $p, fan: $fan}'
+}
+
+# vram_used PID: the card memory the service's processes hold, in KiB, from DRM fdinfo (each client counted once)
+vram_used() {
+  local pid=$1 p f
+  [[ $pid =~ ^[0-9]+$ ]] && ((pid > 0)) || { echo 0; return; }
+  {
+    for p in "$pid" $(pgrep -P "$pid" 2>/dev/null || true); do
+      for f in /proc/"$p"/fdinfo/*; do
+        grep -qs '^drm-driver:[[:space:]]*xe' "$f" || continue
+        awk '/^drm-client-id:/ { id = $2 } /^drm-total-vram0:/ { kib = $2 } END { if (id != "") print id, kib + 0 }' "$f"
+      done
+    done
+  } | sort -u -k1,1 | awk '{ s += $2 } END { print s + 0 }'
+}
+
+# the folder and agent choices, falling back to an installed agent and to ~/Work or home
+bin() {
+  local d
+  for d in "$HOME/.local/bin" "$HOME/.local/share/mise/shims" "$HOME/.opencode/bin"; do
+    [[ -x $d/$1 ]] && { echo "$d/$1"; return; }
+  done
+  command -v "$1" 2>/dev/null
+}
+agent() {
+  local a
+  for a in "$(setting agent)" "${AGENTS[@]}"; do
+    [[ -n $a ]] && printf '%s\n' "${AGENTS[@]}" | grep -qx -- "$a" && bin "$a" >/dev/null && { echo "$a"; return; }
+  done
+}
+folder() {
+  local f
+  for f in "$(setting folder)" "$HOME/Work" "$HOME"; do [[ -n $f && -d $f ]] && { echo "$f"; return; }; done
+}
+
+cmd_snapshot() {
+  local r detected="" card setup port pid active sub since health=false stats='null' used=0 mem cards='[]' installed='null'
+  r=$(repo)
+  if [[ -n $r ]]; then
+    detected=$(detect "$r")
+    # every profile, so a card the detection misses can still be chosen
+    cards=$(profiles "$r" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {id: .[0], chip: .[1], vram: (.[2] | tonumber),
+      name: .[8], match: .[7], recipes: [
+        {setup: "vram", quant: .[3], kv: (.[4] | tonumber), ctx: (.[5] | tonumber), status: .[6]},
+        {setup: "offload", quant: .[9], kv: (.[10] | tonumber), ctx: (.[11] | tonumber), layers: .[12], status: .[13]}]})')
+  fi
+  card=$(env_get ARCANGEL_CARD)
+  if [[ -f $CONF ]]; then
+    setup=$(env_get ARCANGEL_SETUP)
+    [[ -n $setup ]] || { [[ -n $(env_get ARCANGEL_OFFLOAD) ]] && setup=offload || setup=vram; }
+    installed=$(jq -nc --arg card "$card" --arg setup "$setup" --arg model "$(env_get ARCANGEL_MODEL)" --arg ctx "$(env_get ARCANGEL_CTX)" \
+      --arg kv "$(env_get ARCANGEL_KV_BITS)" --arg spec "$(env_get ARCANGEL_SPEC)" --arg d2 "$(env_get ARCANGEL_DFLASH2)" \
+      '{card: $card, setup: $setup, model: ($model | split("/") | last), ctx: ($ctx | tonumber? // null), kv: ($kv | tonumber? // null),
+        spec: $spec, dflash2: ($d2 | ascii_downcase | IN("off", "none", "0", "no", "false") | not)}')
+  fi
+  port=$(env_get ARCANGEL_PORT)
+  [[ $port =~ ^[0-9]{2,5}$ ]] || port=8082
+  active=$(systemctl --user show -p ActiveState --value arcangel 2>/dev/null || echo "")
+  sub=$(systemctl --user show -p SubState --value arcangel 2>/dev/null || echo "")
+  since=$(systemctl --user show -p ActiveEnterTimestampMonotonic --value arcangel 2>/dev/null || echo 0)
+  pid=$(systemctl --user show -p MainPID --value arcangel 2>/dev/null || echo 0)
+  local enabled
+  enabled=$(systemctl --user is-enabled arcangel 2>/dev/null || true)
+  # the server answers only once the model is loaded; a server not run by the service (Docker) still counts as up
+  if curl -fsS --noproxy '*' -m 2 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
+    health=true
+    stats=$(curl -fsS --noproxy '*' -m 2 "http://127.0.0.1:$port/stats" 2>/dev/null | jq -c 'if type == "object" then . else null end' 2>/dev/null || echo null)
+    [[ -n $stats ]] || stats=null
+  fi
+  used=$(vram_used "$pid")
+  mem=$(awk '/MemTotal/ { printf "%d", $2 / 1048576 + 0.5 }' /proc/meminfo 2>/dev/null || echo 0)
+  local up=0 mono
+  if [[ $since =~ ^[0-9]+$ ]] && ((since > 0)); then
+    mono=$(awk '{ printf "%d", $1 * 1000000 }' /proc/uptime)
+    up=$(((mono - since) / 1000000))
+  fi
+  local agents
+  agents=$(for a in "${AGENTS[@]}"; do if bin "$a" >/dev/null; then echo "$a"; fi; done | jq -Rsc 'split("\n") | map(select(length > 0))')
+  jq -nc --arg version "$VERSION" --arg repo "$r" --arg detected "$detected" --argjson cards "$cards" --argjson installed "$installed" \
+    --arg active "$active" --arg sub "$sub" --arg enabled "$enabled" --argjson up "$up" --argjson health "$health" --argjson stats "$stats" \
+    --argjson port "$port" --argjson used "$used" --argjson hw "$(hw)" --argjson mem "$mem" --argjson agents "$agents" \
+    --arg agent "$(agent)" --arg folder "$(folder)" --argjson folders "$(jq -c '.folders // []' "$SETTINGS" 2>/dev/null || echo '[]')" \
+    '{version: $version, repo: $repo, detected: $detected, cards: $cards, installed: $installed,
+      service: {active: $active, sub: $sub, enabled: ($enabled == "enabled"), up: $up, health: $health, port: $port},
+      stats: $stats, gpu: ($hw + {vramUsedGb: ($used / 1048576 * 100 | round / 100)}), ramGb: $mem,
+      agents: $agents, agent: $agent, folder: $folder, folders: $folders}'
+}
+
+# setup vram|offload [card]: install.sh in a terminal, for the detected card (or the one given). Without a checkout it
+# clones ArcAngel first. install.sh builds, downloads, writes the service and restarts it when it was running.
+cmd_setup() {
+  local s=${1:-vram} c=${2:-} r dest
+  [[ $s == vram || $s == offload ]] || die "setup vram|offload [card]"
+  [[ -z $c || $c =~ ^[a-z0-9]{2,12}$ ]] || die "not a card id: $c"
+  r=$(repo)
+  dest=${r:-$HOME/.local/src/arcangel}
+  local script='set -e
+r=$1 s=$2 c=$3 up=$4
+if [ ! -x "$r/install.sh" ]; then
+  echo "Cloning ArcAngel into $r"
+  git clone "$up" "$r"
+fi
+cd "$r"
+./install.sh --setup "$s" ${c:+--card "$c"} || { echo; echo "install.sh failed. Press Enter to close."; read -r _; exit 1; }
+echo; echo "Done. Press Enter to close."; read -r _'
+  say "setup $s ${c:-detected} in $dest"
+  omarchy-launch-tui --app-id=org.omarchy.arcangel-setup bash -c "$script" arcangel-setup "$dest" "$s" "$c" "$UPSTREAM" \
+    </dev/null >/dev/null 2>&1 &
+  disown $! 2>/dev/null || true
+}
+
+unit_ok() { [[ -f $UNIT ]] || systemctl --user cat arcangel >/dev/null 2>&1 || die "ArcAngel is not set up yet"; }
+cmd_start() { unit_ok; say start; systemctl --user start --no-block arcangel || die "could not start the service (see the log)"; }
+cmd_stop() { unit_ok; say stop; systemctl --user stop arcangel || die "could not stop the service"; }
+cmd_restart() { unit_ok; say restart; systemctl --user restart --no-block arcangel || die "could not restart the service"; }
+cmd_enable() {
+  unit_ok
+  case ${1:-} in
+  on) systemctl --user enable arcangel >/dev/null 2>&1 || die "could not enable the service" ;;
+  off) systemctl --user disable arcangel >/dev/null 2>&1 || die "could not disable the service" ;;
+  *) die "enable on|off" ;;
+  esac
+}
+
+# open: the chosen agent in the chosen folder, pointed at ArcAngel. Nothing in the agent's own config is changed:
+# each gets its endpoint from its environment or a config under the state folder.
+cmd_open() {
+  local port a b dir ag name ctx cmd=() v launcher
+  port=$(env_get ARCANGEL_PORT)
+  [[ $port =~ ^[0-9]{2,5}$ ]] || port=8082
+  local ep=http://127.0.0.1:$port
+  curl -fsS --noproxy '*' -m 2 "$ep/health" >/dev/null 2>&1 || die "ArcAngel is not answering yet; start it first"
+  name=$(curl -fsS --noproxy '*' -m 2 "$ep/v1/models" | jq -r '.data[0].id // empty' 2>/dev/null || true)
+  ctx=$(curl -fsS --noproxy '*' -m 2 "$ep/v1/models" | jq -r '.data[0].context_length // empty' 2>/dev/null || true)
+  [[ -n $name ]] || name=inkling-2-mini
+  [[ $name =~ ^[A-Za-z0-9._-]{1,64}$ ]] || die "unexpected model name from the server"
+  [[ $ctx =~ ^[0-9]{1,9}$ ]] || ctx=32768
+  a=$(agent)
+  [[ -n $a ]] || die "no supported agent is installed (OpenCode, pi, omp, Crush or Hermes)"
+  b=$(bin "$a")
+  dir=$(folder)
+  ag=$STATE/agents/$a
+  mkdir -p "$ag"
+  case $a in
+  opencode)
+    cmd=(env "OPENCODE_CONFIG_CONTENT=$(jq -nc --arg u "$ep/v1" --arg m "$name" --argjson ctx "$ctx" '
+      {"$schema": "https://opencode.ai/config.json", model: ("arcangel/" + $m), small_model: ("arcangel/" + $m),
+       provider: {arcangel: {npm: "@ai-sdk/openai-compatible", name: "ArcAngel", options: {baseURL: $u, apiKey: "local"},
+         models: {($m): {name: "Inkling 2 Mini (ArcAngel)", tool_call: true, reasoning: true, limit: {context: $ctx, output: 8192}}}}}}')" "$b")
+    ;;
+  pi | omp)
+    jq -nc --arg u "$ep/v1" --arg m "$name" --argjson ctx "$ctx" '
+      {providers: {arcangel: {baseUrl: $u, apiKey: "local", api: "openai-completions",
+        models: [{id: $m, name: "Inkling 2 Mini · ArcAngel", reasoning: true, contextWindow: $ctx, maxTokens: 8192, input: ["text"],
+          cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}, compat: {supportsDeveloperRole: false}}]}}}' >"$ag/models.json"
+    if [[ $a == omp ]]; then
+      cp -f "$ag/models.json" "$ag/models.yml"
+      printf 'modelRoles:\n  default: %s\nsetupVersion: 2\n' "$(jq -nr --arg m "arcangel/$name" '$m | tojson')" >"$ag/config.yml"
+    fi
+    cmd=(env "PI_CODING_AGENT_DIR=$ag" "OMP_CODING_AGENT_DIR=$ag" "$b" --provider arcangel --model "$name")
+    [[ $a == omp && $dir -ef $HOME ]] && cmd+=(--allow-home)
+    ;;
+  crush)
+    mkdir -p "$ag/crush"
+    jq -nc --arg u "$ep/v1" --arg m "$name" --argjson ctx "$ctx" '
+      {providers: {arcangel: {type: "openai", name: "ArcAngel", base_url: $u, api_key: "local",
+        models: [{id: $m, name: "Inkling 2 Mini", context_window: $ctx, default_max_tokens: 8192, supports_attachments: false}]}},
+       models: {large: {provider: "arcangel", model: $m}, small: {provider: "arcangel", model: $m}}}' >"$ag/crush/crush.json"
+    cmd=(env "XDG_CONFIG_HOME=$ag" "XDG_DATA_HOME=$ag" "$b")
+    ;;
+  hermes)
+    cmd=(env "CUSTOM_BASE_URL=$ep/v1" "OPENAI_BASE_URL=$ep/v1" OPENAI_API_KEY=local "$b" chat --provider custom --model "$name")
+    ;;
+  esac
+  cmd=(env "NO_PROXY=127.0.0.1${NO_PROXY:+,$NO_PROXY}" "no_proxy=127.0.0.1${no_proxy:+,$no_proxy}" "${cmd[@]}")
+  say "open $a in $dir"
+  omarchy-launch-tui --app-id=org.omarchy.arcangel bash -c 'cd -- "$1" && shift && exec "$@"' arcangel "$dir" "${cmd[@]}" \
+    </dev/null >/dev/null 2>&1 &
+  launcher=$!
+  sleep 0.3
+  if ! kill -0 "$launcher" 2>/dev/null; then wait "$launcher" || die "could not open the agent terminal"; fi
+  disown "$launcher" 2>/dev/null || true
+}
+
+# set agent|folder|repo <value>: recent folders are kept for next time
+cmd_set() {
+  local k=${1:-} v=${2:-}
+  case $k in
+  agent) printf '%s\n' "${AGENTS[@]}" | grep -qx -- "$v" || die "unknown agent" ;;
+  folder | repo)
+    [[ -d $v ]] || die "that folder does not exist"
+    v=$(cd -- "$v" && pwd)
+    [[ $k != repo || -f $v/cards.tsv ]] || die "that is not an ArcAngel checkout"
+    ;;
+  *) die "set agent|folder|repo <value>" ;;
+  esac
+  { cat "$SETTINGS" 2>/dev/null || echo '{}'; } | jq --arg k "$k" --arg v "$v" \
+    '.[$k] = $v | if $k == "folder" then .folders = ([$v] + ((.folders // []) - [$v]))[:6] else . end' >"$SETTINGS.$$"
+  mv -f "$SETTINGS.$$" "$SETTINGS"
+}
+
+# dirs <folder>: the folder, its parent and its subfolders, for the panel's own folder browser (no native dialog runs
+# inside the shell). Hidden folders are left out; at most 400, by name.
+cmd_dirs() {
+  local d=${1:-$HOME}
+  [[ $d == /* && -d $d && -r $d && -x $d ]] || d=$HOME
+  d=$(cd -- "$d" && pwd -P)
+  find "$d" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -readable -printf '%f\0' 2>/dev/null | sort -z | head -z -n 400 |
+    jq -Rsc --arg d "$d" '{path: $d, parent: (if $d == "/" then "" else ($d | sub("/[^/]*$"; "") | if . == "" then "/" else . end) end),
+      dirs: (split("\u0000") | map(select(length > 0)))}'
+}
+
+# log: the service's journal, followed, in a terminal
+cmd_log() {
+  omarchy-launch-tui --app-id=org.omarchy.arcangel-log journalctl --user -u arcangel -n 200 -f </dev/null >/dev/null 2>&1 &
+  disown $! 2>/dev/null || true
+}
+
+verb=${1:-}
+shift || true
+case $verb in
+snapshot | setup | start | stop | restart | enable | open | set | dirs | log) "cmd_$verb" "$@" ;;
+*) die "usage: omarchy-arcangel snapshot | setup vram|offload [card] | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log" ;;
+esac
