@@ -2,6 +2,8 @@
 
 A bar widget for [ArcAngel](https://github.com/itstxl/arcangel), the SYCL engine that runs Inkling 2 Mini on Intel Arc cards. From the bar you set ArcAngel up for your card, start and stop it, watch its speed, context and card memory, and open a coding agent on it in a folder you choose.
 
+![ArcAngel panel](preview.png)
+
 ## Install
 
 ```bash
@@ -45,7 +47,18 @@ bin/omarchy-arcangel enable on|off         # start at login
 bin/omarchy-arcangel open                  # the chosen agent, in the chosen folder
 bin/omarchy-arcangel set agent|folder|repo <value>
 bin/omarchy-arcangel log
+bin/omarchy-arcangel remove               # the plugin's own state
 ```
+
+## Remove
+
+```bash
+bin/omarchy-arcangel remove          # the plugin's own settings and agent configs (~/.local/state/omarchy/arcangel)
+omarchy plugin remove itstxl.arcangel
+```
+
+Removing the plugin leaves ArcAngel, its model and its service in place. Run `./uninstall.sh` in the ArcAngel
+checkout to remove those too (add `--models` to delete the model).
 
 ## Files
 

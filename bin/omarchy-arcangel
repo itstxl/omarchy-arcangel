@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Run ArcAngel (Inkling 2 Mini on Intel Arc) and open a coding agent on it
-# omarchy:args=snapshot | setup vram|offload | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log
+# omarchy:args=snapshot | setup vram|offload | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log | remove
 # omarchy:hidden=true
 
 # The backend of the ArcAngel bar widget. ArcAngel itself does the work: its install.sh builds the engine for the card,
@@ -311,9 +311,17 @@ cmd_log() {
   disown $! 2>/dev/null || true
 }
 
+# remove: what the plugin itself keeps (settings, the agents' configs, the last power reading). ArcAngel, its model and
+# its service are ArcAngel's own: its uninstall.sh removes them.
+cmd_remove() {
+  [[ $STATE == */omarchy/arcangel ]] || die "unexpected state folder: $STATE"
+  rm -rf -- "$STATE"
+  echo "removed $STATE (ArcAngel itself is untouched: run uninstall.sh in its checkout to remove it)"
+}
+
 verb=${1:-}
 shift || true
 case $verb in
-snapshot | setup | start | stop | restart | enable | open | set | dirs | log) "cmd_$verb" "$@" ;;
-*) die "usage: omarchy-arcangel snapshot | setup vram|offload [card] | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log" ;;
+snapshot | setup | start | stop | restart | enable | open | set | dirs | log | remove) "cmd_$verb" "$@" ;;
+*) die "usage: omarchy-arcangel snapshot | setup vram|offload [card] | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log | remove" ;;
 esac

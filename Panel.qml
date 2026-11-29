@@ -163,12 +163,14 @@ Panel {
   onOpenedChanged: if (opened) { refresh(); if (!ui.problem) home() } else if (ui.problem) ui = Object.assign({}, ui, { problem: "" })
 
   // the bar icon: dim when stopped, lit when ready, urgent when failed, breathing while it loads
+  // constant motion, so linear; with animations off (Style.duration gives 0) it holds at half strength instead
   property real breath: 1
+  readonly property int breathMs: Style.duration(800)
   SequentialAnimation on breath {
-    running: root.view.mark === "busy"
+    running: root.view.mark === "busy" && root.breathMs > 0
     loops: Animation.Infinite
-    NumberAnimation { to: 0.35; duration: 700; easing.type: Easing.InOutSine }
-    NumberAnimation { to: 1; duration: 700; easing.type: Easing.InOutSine }
+    NumberAnimation { to: 0.35; duration: root.breathMs; easing.type: Easing.Linear }
+    NumberAnimation { to: 1; duration: root.breathMs; easing.type: Easing.Linear }
     onRunningChanged: if (!running) root.breath = 1
   }
   BarIconButton {
@@ -178,7 +180,7 @@ Panel {
     text: root.glyph("mark")
     tooltipText: "ArcAngel"
     active: root.view.mark === "failed"
-    opacity: root.view.mark === "" ? 0.45 : root.breath
+    opacity: root.view.mark === "" ? 0.45 : root.view.mark === "busy" && root.breathMs === 0 ? 0.7 : root.breath
     onPressed: function(code) {
       if (code === Qt.RightButton && root.view.mark === "ready" && root.snap.agent) root.activate("open")
       else root.toggle()

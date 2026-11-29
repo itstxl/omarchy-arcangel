@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "itstxl.arcangel",
   "name": "ArcAngel",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "itstxl",
   "license": "MIT",
   "description": "Run Inkling 2 Mini on your Intel Arc card with ArcAngel's SYCL engine and open a coding agent on it. Sets ArcAngel up for the detected card (full-VRAM or offload recipe), starts and stops its systemd user service, and shows speed, context and card memory. Install: omarchy plugin add https://github.com/itstxl/omarchy-arcangel --enable",
