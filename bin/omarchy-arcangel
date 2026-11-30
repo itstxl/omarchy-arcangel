@@ -241,12 +241,12 @@ cmd_open() {
     cmd=(env "OPENCODE_CONFIG_CONTENT=$(jq -nc --arg u "$ep/v1" --arg m "$name" --argjson ctx "$ctx" '
       {"$schema": "https://opencode.ai/config.json", model: ("arcangel/" + $m), small_model: ("arcangel/" + $m),
        provider: {arcangel: {npm: "@ai-sdk/openai-compatible", name: "ArcAngel", options: {baseURL: $u, apiKey: "local"},
-         models: {($m): {name: "Inkling 2 Mini (ArcAngel)", tool_call: true, reasoning: true, limit: {context: $ctx, output: 8192}}}}}}')" "$b")
+         models: {($m): {name: "Inkling 2 Mini (ArcAngel)", tool_call: true, reasoning: true, limit: {context: $ctx, output: ([32768, ($ctx / 3 | floor)] | min)}}}}}}')" "$b")
     ;;
   pi | omp)
     jq -nc --arg u "$ep/v1" --arg m "$name" --argjson ctx "$ctx" '
       {providers: {arcangel: {baseUrl: $u, apiKey: "local", api: "openai-completions",
-        models: [{id: $m, name: "Inkling 2 Mini · ArcAngel", reasoning: true, contextWindow: $ctx, maxTokens: 8192, input: ["text"],
+        models: [{id: $m, name: "Inkling 2 Mini · ArcAngel", reasoning: true, contextWindow: $ctx, maxTokens: ([32768, ($ctx / 3 | floor)] | min), input: ["text"],
           cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}, compat: {supportsDeveloperRole: false}}]}}}' >"$ag/models.json"
     if [[ $a == omp ]]; then
       cp -f "$ag/models.json" "$ag/models.yml"
@@ -259,7 +259,7 @@ cmd_open() {
     mkdir -p "$ag/crush"
     jq -nc --arg u "$ep/v1" --arg m "$name" --argjson ctx "$ctx" '
       {providers: {arcangel: {type: "openai", name: "ArcAngel", base_url: $u, api_key: "local",
-        models: [{id: $m, name: "Inkling 2 Mini", context_window: $ctx, default_max_tokens: 8192, supports_attachments: false}]}},
+        models: [{id: $m, name: "Inkling 2 Mini", context_window: $ctx, default_max_tokens: ([32768, ($ctx / 3 | floor)] | min), supports_attachments: false}]}},
        models: {large: {provider: "arcangel", model: $m}, small: {provider: "arcangel", model: $m}}}' >"$ag/crush/crush.json"
     cmd=(env "XDG_CONFIG_HOME=$ag" "XDG_DATA_HOME=$ag" "$b")
     ;;
