@@ -10,15 +10,16 @@ A bar widget for [ArcAngel](https://github.com/itstxl/arcangel), the SYCL engine
 omarchy plugin add https://github.com/itstxl/omarchy-arcangel --enable
 ```
 
-Open ArcAngel in the bar. If ArcAngel is not installed yet, the panel offers the two setups for your card and runs ArcAngel's own `install.sh` in a terminal. It clones ArcAngel into `~/.local/src/arcangel` first if there's no checkout. The installer asks for your password only to install packages. Nothing in the plugin runs as root.
+Open ArcAngel in the bar. If ArcAngel is not installed yet, the panel offers the setups for your card and runs ArcAngel's own `install.sh` in a terminal. It clones ArcAngel into `~/.local/src/arcangel` first if there's no checkout. The installer asks for your password only to install packages. Nothing in the plugin runs as root.
 
 ## What it does
 
-- **The recipes for your card.** The recipes come from ArcAngel's `cards.tsv`, so the panel and the installer always agree. The card is detected the same way `install.sh` detects it. Each card has two setups:
+- **The recipes for your card.** The recipes come from ArcAngel's `cards.tsv`, so the panel and the installer always agree. The card is detected the same way `install.sh` detects it. Each card has two setups, and a third with two of the same card:
   - **Full VRAM**: everything on the card, with speculative decoding. This is the fastest setup.
   - **Offload**: a larger quant, with some experts in system RAM. It's slower and needs about 32 GB of RAM, so it isn't offered on machines with less.
+  - **Two cards** (experimental, ArcAngel's nightly branch): the model split across both cards, a larger quant with more context. It's only offered when the machine has two of the same card; the memory meter then counts both cards.
 
-  The setup in use is marked, and the other can be switched to with one click (`install.sh --setup …`).
+  The setup in use is marked, and the others can be switched to with one click (`install.sh --setup …`).
 - **Start, Stop, Start at login.** These control the `arcangel` systemd user service. The bar icon is dim while stopped, breathes while the model loads, is lit once the server answers and turns red if the service failed. **Log** follows the service's journal in a terminal.
 - **Speed and card readings.** While ArcAngel runs, the panel shows:
   - tok/s of the last answer and since start, plus how many drafted tokens were kept;
@@ -41,7 +42,7 @@ Open ArcAngel in the bar. If ArcAngel is not installed yet, the panel offers the
 
 ```bash
 bin/omarchy-arcangel snapshot              # what the panel draws, as JSON
-bin/omarchy-arcangel setup vram|offload    # install.sh for the detected card, in a terminal
+bin/omarchy-arcangel setup vram|offload|dual    # install.sh for the detected card, in a terminal
 bin/omarchy-arcangel start | stop | restart
 bin/omarchy-arcangel enable on|off         # start at login
 bin/omarchy-arcangel open                  # the chosen agent, in the chosen folder

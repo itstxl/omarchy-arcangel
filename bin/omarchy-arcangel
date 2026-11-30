@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # omarchy:summary=Run ArcAngel (Inkling 2 Mini on Intel Arc) and open a coding agent on it
-# omarchy:args=snapshot | setup vram|offload | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log | remove
+# omarchy:args=snapshot | setup vram|offload|dual | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log | remove
 # omarchy:hidden=true
 
 # The backend of the ArcAngel bar widget. ArcAngel itself does the work: its install.sh builds the engine for the card,
@@ -49,13 +49,14 @@ repo() {
 
 profiles() { grep -v '^#' "$1/cards.tsv" | grep -v '^[[:space:]]*$'; }
 
-# the cards.tsv profile that matches an Intel display device, the way install.sh detects it
+# the cards.tsv profile that matches an Intel display device, the way install.sh detects it, and how many of that
+# card there are ("b580 2"; two of the same card can run the two-card setup)
 detect() {
   local gpus id match
   gpus=$(lspci -nn 2>/dev/null | grep -Ei 'vga|display|3d' | grep -i '8086:' || true)
   [[ -n $gpus ]] || return 0
   while IFS=$'\t' read -r id _ _ _ _ _ _ match _; do
-    grep -Eqi -- "$match" <<<"$gpus" && { echo "$id"; return; }
+    grep -Eqi -- "$match" <<<"$gpus" && { echo "$id $(grep -Eic -- "$match" <<<"$gpus")"; return; }
   done < <(profiles "$1")
 }
 
@@ -129,20 +130,23 @@ folder() {
 }
 
 cmd_snapshot() {
-  local r detected="" card setup port pid active sub since health=false stats='null' used=0 mem cards='[]' installed='null'
+  local r detected="" ncards=0 card setup port pid active sub since health=false stats='null' used=0 mem cards='[]' installed='null'
   r=$(repo)
   if [[ -n $r ]]; then
-    detected=$(detect "$r")
+    read -r detected ncards < <(detect "$r"; echo) || true
+    [[ $ncards =~ ^[0-9]+$ ]] || ncards=0
     # every profile, so a card the detection misses can still be chosen
     cards=$(profiles "$r" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {id: .[0], chip: .[1], vram: (.[2] | tonumber),
       name: .[8], match: .[7], recipes: [
         {setup: "vram", quant: .[3], kv: (.[4] | tonumber), ctx: (.[5] | tonumber), status: .[6]},
-        {setup: "offload", quant: .[9], kv: (.[10] | tonumber), ctx: (.[11] | tonumber), layers: .[12], status: .[13]}]})')
+        {setup: "offload", quant: .[9], kv: (.[10] | tonumber), ctx: (.[11] | tonumber), layers: .[12], status: .[13]}]
+        + (if (.[14] // "-") != "-" then [{setup: "dual", quant: .[14], kv: (.[15] | tonumber), ctx: (.[16] | tonumber), status: .[17]}] else [] end)})')
   fi
   card=$(env_get ARCANGEL_CARD)
   if [[ -f $CONF ]]; then
     setup=$(env_get ARCANGEL_SETUP)
     [[ -n $setup ]] || { [[ -n $(env_get ARCANGEL_OFFLOAD) ]] && setup=offload || setup=vram; }
+    [[ $(env_get ARCANGEL_TP) == 2 ]] && setup=dual
     installed=$(jq -nc --arg card "$card" --arg setup "$setup" --arg model "$(env_get ARCANGEL_MODEL)" --arg ctx "$(env_get ARCANGEL_CTX)" \
       --arg kv "$(env_get ARCANGEL_KV_BITS)" --arg spec "$(env_get ARCANGEL_SPEC)" --arg d2 "$(env_get ARCANGEL_DFLASH2)" \
       '{card: $card, setup: $setup, model: ($model | split("/") | last), ctx: ($ctx | tonumber? // null), kv: ($kv | tonumber? // null),
@@ -171,21 +175,21 @@ cmd_snapshot() {
   fi
   local agents
   agents=$(for a in "${AGENTS[@]}"; do if bin "$a" >/dev/null; then echo "$a"; fi; done | jq -Rsc 'split("\n") | map(select(length > 0))')
-  jq -nc --arg version "$VERSION" --arg repo "$r" --arg detected "$detected" --argjson cards "$cards" --argjson installed "$installed" \
+  jq -nc --arg version "$VERSION" --arg repo "$r" --arg detected "$detected" --argjson ncards "$ncards" --argjson cards "$cards" --argjson installed "$installed" \
     --arg active "$active" --arg sub "$sub" --arg enabled "$enabled" --argjson up "$up" --argjson health "$health" --argjson stats "$stats" \
     --argjson port "$port" --argjson used "$used" --argjson hw "$(hw)" --argjson mem "$mem" --argjson agents "$agents" \
     --arg agent "$(agent)" --arg folder "$(folder)" --argjson folders "$(jq -c '.folders // []' "$SETTINGS" 2>/dev/null || echo '[]')" \
-    '{version: $version, repo: $repo, detected: $detected, cards: $cards, installed: $installed,
+    '{version: $version, repo: $repo, detected: $detected, detectedCount: $ncards, cards: $cards, installed: $installed,
       service: {active: $active, sub: $sub, enabled: ($enabled == "enabled"), up: $up, health: $health, port: $port},
       stats: $stats, gpu: ($hw + {vramUsedGb: ($used / 1048576 * 100 | round / 100)}), ramGb: $mem,
       agents: $agents, agent: $agent, folder: $folder, folders: $folders}'
 }
 
-# setup vram|offload [card]: install.sh in a terminal, for the detected card (or the one given). Without a checkout it
+# setup vram|offload|dual [card]: install.sh in a terminal, for the detected card (or the one given). Without a checkout it
 # clones ArcAngel first. install.sh builds, downloads, writes the service and restarts it when it was running.
 cmd_setup() {
   local s=${1:-vram} c=${2:-} r dest
-  [[ $s == vram || $s == offload ]] || die "setup vram|offload [card]"
+  [[ $s == vram || $s == offload || $s == dual ]] || die "setup vram|offload|dual [card]"
   [[ -z $c || $c =~ ^[a-z0-9]{2,12}$ ]] || die "not a card id: $c"
   r=$(repo)
   dest=${r:-$HOME/.local/src/arcangel}
@@ -323,5 +327,5 @@ verb=${1:-}
 shift || true
 case $verb in
 snapshot | setup | start | stop | restart | enable | open | set | dirs | log | remove) "cmd_$verb" "$@" ;;
-*) die "usage: omarchy-arcangel snapshot | setup vram|offload [card] | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log | remove" ;;
+*) die "usage: omarchy-arcangel snapshot | setup vram|offload|dual [card] | start | stop | restart | enable on|off | open | set agent|folder|repo <value> | dirs <folder> | log | remove" ;;
 esac

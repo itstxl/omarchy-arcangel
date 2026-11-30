@@ -54,10 +54,16 @@ function tones(ink, bg, surface, urgent) {
 }
 
 var AGENT_NAMES = { opencode: "OpenCode", pi: "pi", omp: "omp", crush: "Crush", hermes: "Hermes" }
-var SETUP_NAMES = { vram: "Full VRAM", offload: "Offload" }
+var SETUP_NAMES = { vram: "Full VRAM", offload: "Offload", dual: "Two cards" }
 var SETUP_NOTES = {
   vram: "everything on the card: fastest, with speculative decoding",
-  offload: "a larger quant, some experts in system RAM: better answers, slower, needs ~32 GB RAM"
+  offload: "a larger quant, some experts in system RAM: better answers, slower, needs ~32 GB RAM",
+  dual: "experimental: the model split across both cards, a larger quant and more context"
+}
+
+// cards the setup runs on (the two-card setup: two of the same card)
+function cardCount(s) {
+  return ((s.installed || {}).setup === "dual" || s.detectedCount >= 2) ? 2 : 1
 }
 
 // what the service is doing: ready (answering), loading (running, model not loaded yet), failed, stopped,
@@ -96,13 +102,14 @@ function recipeFacts(r) {
 function hero(s) {
   var i = s.installed, st = state(s), c = card(s)
   var chips = []
-  if (c) chips.push({ icon: "gpu", text: c.name })
+  if (c) chips.push({ icon: "gpu", text: (i && i.setup === "dual" ? "2 × " : "") + c.name })
   if (i) {
     chips.push({ icon: "weights", text: (i.model || "").replace(/^Inkling-2-Mini-/, "").replace(/\.gguf$/, "") })
     if (i.ctx) chips.push({ icon: "context", text: ctx(i.ctx) })
     if (i.kv) chips.push({ icon: "memory", text: i.kv + "-bit KV" })
-    if (i.setup === "vram" && (i.dflash2 || i.spec)) chips.push({ icon: "speed", text: i.dflash2 ? "DFlash2" + (i.spec === "copy" ? " + copy" : "") : "copy drafting" })
+    if (i.dflash2 || i.spec) chips.push({ icon: "speed", text: i.dflash2 ? "DFlash2" + (i.spec === "copy" ? " + copy" : "") : "copy drafting" })
     if (i.setup === "offload") chips.push({ icon: "", text: "offload" })
+    if (i.setup === "dual") chips.push({ icon: "", text: "two cards · experimental" })
   }
   return { name: "Inkling 2 Mini", chips: chips, state: STATE_TEXT[st], tone: st === "failed" ? "alert" : st === "ready" || st === "external" ? "ink" : "label" }
 }
@@ -124,7 +131,11 @@ function statsRows(s) {
 
 function gpuRows(s) {
   var g = s.gpu || {}, c = card(s), rows = []
-  if (c && g.vramUsedGb) rows.push({ type: "meter", label: "card memory", value: gb(g.vramUsedGb) + " / " + c.vram + " GB", frac: Math.min(1, g.vramUsedGb / c.vram) })
+  if (c && g.vramUsedGb) {
+    var n = (s.installed || {}).setup === "dual" ? 2 : 1, cap = c.vram * n
+    rows.push({ type: "meter", label: n === 2 ? "memory, both cards" : "card memory", value: gb(g.vramUsedGb) + " / " + cap + " GB",
+      frac: Math.min(1, g.vramUsedGb / cap) })
+  }
   var f = []
   if (g.temp !== null && g.temp !== undefined) f.push({ icon: "temp", text: g.temp + "°C" + (g.vramTemp ? " · memory " + g.vramTemp + "°C" : "") })
   if (g.power !== null && g.power !== undefined) f.push({ icon: "power", text: g.power + " W" })
@@ -133,11 +144,13 @@ function gpuRows(s) {
   return rows
 }
 
-// the recipes for the card: the installed one marked, the other offered as a switch
+// the recipes for the card: the installed one marked, the others offered as a switch. The two-card recipe only shows
+// with two of the card (or when it is the one installed).
 function recipeRows(s, c) {
   var rows = [], i = s.installed
   c.recipes.forEach(function(r) {
     var on = !!i && i.card === c.id && i.setup === r.setup
+    if (r.setup === "dual" && !on && cardCount(s) < 2) return
     var why = r.setup === "offload" && s.ramGb && s.ramGb < 28 ? "needs ~32 GB of RAM; this machine has " + s.ramGb + " GB" : ""
     rows.push({ type: "recipe", name: SETUP_NAMES[r.setup], note: SETUP_NOTES[r.setup], facts: recipeFacts(r), on: on, unfit: why,
       label: on ? "" : i ? "Switch" : "Set up", action: on || why ? "" : "setup|" + r.setup + "|" + c.id })
