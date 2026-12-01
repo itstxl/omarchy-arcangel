@@ -22,6 +22,10 @@ STATE=${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/arcangel
 CONF=${XDG_CONFIG_HOME:-$HOME/.config}/arcangel/arcangel.env
 UNIT=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/arcangel.service
 UPSTREAM=https://github.com/itstxl/arcangel
+# The ArcAngel revision a fresh setup clones and runs: an exact commit, so what runs is what was reviewed (v1.0.0, the
+# stable release). A new release means a new plugin version with a new pin.
+PIN=e887a0b19527d81cf31fa5711c545b4a4ecc2e37
+PIN_NAME=v1.0.0
 # agents that speak the OpenAI chat-completions API ArcAngel serves (Claude Code and Codex need the Anthropic and
 # Responses APIs, which ArcAngel does not serve)
 AGENTS=(opencode pi omp crush hermes)
@@ -186,24 +190,32 @@ cmd_snapshot() {
 }
 
 # setup vram|offload|dual [card]: install.sh in a terminal, for the detected card (or the one given). Without a checkout it
-# clones ArcAngel first. install.sh builds, downloads, writes the service and restarts it when it was running.
+# clones ArcAngel first, at the pinned commit (PIN, detached; checked before anything runs). An existing checkout is the
+# user's own and runs as it is. install.sh builds, downloads, writes the service and restarts it when it was running.
 cmd_setup() {
   local s=${1:-vram} c=${2:-} r dest
   [[ $s == vram || $s == offload || $s == dual ]] || die "setup vram|offload|dual [card]"
   [[ -z $c || $c =~ ^[a-z0-9]{2,12}$ ]] || die "not a card id: $c"
   r=$(repo)
   dest=${r:-$HOME/.local/src/arcangel}
+  [[ $PIN =~ ^[0-9a-f]{40}$ ]] || die "the pinned ArcAngel commit is not a full SHA"
   local script='set -e
-r=$1 s=$2 c=$3 up=$4
+r=$1 s=$2 c=$3 up=$4 pin=$5 name=$6
+fail() { echo "$1"; echo; echo "Press Enter to close."; read -r _; exit 1; }
 if [ ! -x "$r/install.sh" ]; then
-  echo "Cloning ArcAngel into $r"
-  git clone "$up" "$r"
+  if [ -e "$r" ] && [ -n "$(ls -A "$r" 2>/dev/null)" ]; then
+    fail "$r exists but has no ArcAngel checkout: move it away, or choose another folder in the panel."
+  fi
+  echo "Cloning ArcAngel $name ($pin) into $r"
+  git clone --no-checkout "$up" "$r" || fail "git clone failed."
+  git -C "$r" -c advice.detachedHead=false checkout --detach "$pin" || fail "commit $pin not found in $up."
+  [ "$(git -C "$r" rev-parse HEAD)" = "$pin" ] || fail "the checkout is not at $pin: not running it."
 fi
 cd "$r"
 ./install.sh --setup "$s" ${c:+--card "$c"} || { echo; echo "install.sh failed. Press Enter to close."; read -r _; exit 1; }
 echo; echo "Done. Press Enter to close."; read -r _'
   say "setup $s ${c:-detected} in $dest"
-  omarchy-launch-tui --app-id=org.omarchy.arcangel-setup bash -c "$script" arcangel-setup "$dest" "$s" "$c" "$UPSTREAM" \
+  omarchy-launch-tui --app-id=org.omarchy.arcangel-setup bash -c "$script" arcangel-setup "$dest" "$s" "$c" "$UPSTREAM" "$PIN" "$PIN_NAME" \
     </dev/null >/dev/null 2>&1 &
   disown $! 2>/dev/null || true
 }
