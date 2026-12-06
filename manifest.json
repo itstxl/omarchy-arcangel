@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "itstxl.arcangel",
   "name": "ArcAngel",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "author": "itstxl",
   "license": "MIT",
-  "description": "Run Inkling 2 Mini on your Intel Arc card with ArcAngel's SYCL engine and open a coding agent on it. Sets ArcAngel up for the detected card (full-VRAM or offload recipe, or the experimental two-card recipe with two of the same card), starts and stops its systemd user service, and shows speed, context and card memory. Install: omarchy plugin add https://github.com/itstxl/omarchy-arcangel --enable",
+  "description": "Run Inkling 2 Mini or Qwen4-35B-A3B on your Intel Arc card with ArcAngel's SYCL engine and open a coding agent on it. Sets ArcAngel up for the detected card (each model's recipes, or the experimental two-card recipes with two of the same card), switches between the two models, starts and stops its systemd user service, and shows speed, context and card memory. Install: omarchy plugin add https://github.com/itstxl/omarchy-arcangel --enable",
   "kinds": [
     "bar-widget"
   ],
@@ -14,11 +14,12 @@
   },
   "barWidget": {
     "displayName": "ArcAngel",
-    "description": "Inkling 2 Mini on Intel Arc: start it, watch it, and open a coding agent on it.",
+    "description": "Inkling 2 Mini or Qwen4-35B-A3B on Intel Arc: start it, switch models, watch it, and open a coding agent on it.",
     "category": "AI",
     "aliases": [
       "arcangel",
       "inkling",
+      "qwen4",
       "local-ai"
     ],
     "defaultSection": "right",

@@ -5,7 +5,7 @@ import qs.Commons
 import qs.Ui
 import "Model.js" as Model
 
-// ArcAngel: Inkling 2 Mini on your Intel Arc card, one click to start it, one click to open your agent on it.
+// ArcAngel: Inkling 2 Mini or Qwen4-35B-A3B on your Intel Arc card, one click to start it, one click to open your agent on it.
 // Model.js turns the backend's snapshot into a view; this file draws it and runs the backend's verbs.
 // Built on the shape of 0xSero's omarchy-local-ai (MIT): a snapshot polled from one bash backend, a pure view model,
 // actions as "verb|arg|arg", tones picked by contrast, a keyboard ring over everything clickable.
@@ -108,6 +108,9 @@ Panel {
     // install.sh runs in its own terminal; the panel closes so the terminal is in front
     case "setup": run(["setup", a[1]].concat(a[2] ? [a[2]] : [])); root.close(); break
     case "agents": nav({ view: "agents" }); break
+    // another model: kept setup swapped in (and the service restarted when it ran), or its recipes to set it up
+    case "switch": run(["switch", a[1]]); home(); break
+    case "model": nav({ view: "model", family: a[1] }); break
     case "set": run(["set", a[1], decodeURIComponent(a[2])]); home(); break
     // the agent's folder, chosen in the panel's own browser: no native dialog runs inside the shell
     case "folder": nav({ view: "folder", browse: null, browseStart: snap.folder || "" }); run(["dirs", snap.folder || ""]); break

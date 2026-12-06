@@ -66,4 +66,46 @@ assert.ok(JSON.stringify(v).includes("2 × Arc B580"))
 // speculative decoding shows in every setup (offload too)
 s = base(); s.installed = Object.assign({}, s.installed, { setup: "offload" }); v = M.build(s, {})
 assert.ok(JSON.stringify(v).includes("DFlash2 + copy"))
+// models: Qwen4 recipes from cards-qwen4.tsv; switching between models set up before
+const q4b580 = { id: "b580", recipes: [{ setup: "q2", quant: "UD-Q2_K_XL", ctx: 98304, kv: 8, status: "tested" },
+  { setup: "q4", quant: "UD-Q4_K_XL", ctx: 98304, kv: 4, status: "tested" }] }
+const recipe = (v, name) => v.rows.find(r => r.type === "recipe" && r.name === name)
+// Inkling running, Qwen4 never set up: Set up › opens its recipes
+s = Object.assign(base(), { q4cards: [q4b580], q4dual: false, saved: { inkling: { model: "Inkling-2-Mini-UD-Q2_K_XL.gguf", present: true, ctx: 98304, kv: 4 } } })
+v = M.build(s, {})
+assert.ok(recipe(v, "Inkling 2 Mini").on); assert.equal(recipe(v, "Qwen4-35B-A3B").action, "model|qwen4")
+v = M.build(s, { view: "model", family: "qwen4" })
+assert.deepEqual(v.rows.filter(r => r.type === "recipe").map(r => r.action), ["setup|q2|b580", "setup|q4|b580"])
+assert.deepEqual(v.rows.filter(r => r.type === "recipe").map(r => r.label), ["Set up", "Set up"])
+// Qwen4 set up before: Switch, at once
+s.saved.qwen4 = { model: "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", present: true, setup: "q4", ctx: 98304, kv: 4 }
+v = M.build(s, {})
+assert.equal(recipe(v, "Qwen4-35B-A3B").action, "switch|qwen4")
+assert.ok(JSON.stringify(recipe(v, "Qwen4-35B-A3B").facts).includes("UD-Q4_K_XL"))
+// ...unless its file is gone
+s.saved.qwen4.present = false; v = M.build(s, {})
+assert.equal(recipe(v, "Qwen4-35B-A3B").action, "model|qwen4")
+// Qwen4 running: its name, its recipes in Setup (the other quant a Switch), Inkling a Switch back
+s = Object.assign(base(), { q4cards: [q4b580], q4dual: true, detectedCount: 1, saved: { inkling: { model: "Inkling-2-Mini-UD-Q2_K_XL.gguf", present: true } } })
+s.installed = { card: "b580", setup: "q4", family: "qwen4", tp: false, route: "", model: "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", ctx: 98304, kv: 4, spec: "copy" }
+v = M.build(s, {})
+assert.equal(v.hero.name, "Qwen4-35B-A3B"); assert.ok(JSON.stringify(v.hero).includes("UD-Q4_K_XL\""))
+assert.ok(JSON.stringify(v.hero).includes("MTP + copy drafting"))
+assert.equal(recipe(v, "Inkling 2 Mini").action, "switch|inkling")
+assert.ok(recipe(v, "Q4").on); assert.equal(recipe(v, "Q2").action, "setup|q2|b580"); assert.equal(recipe(v, "Q2").label, "Switch")
+assert.ok(!recipe(v, "Q2, two cards"))  // one card
+// two cards: the two-card Qwen4 recipes, and the installed one marked
+s.detectedCount = 2; s.installed.tp = true; v = M.build(s, {})
+assert.ok(recipe(v, "Q4, two cards").on); assert.ok(!recipe(v, "Q4").on); assert.equal(recipe(v, "Q2, two cards").action, "setup|q2-dual|b580")
+// too little RAM for Q4
+s = Object.assign(base(), { q4cards: [q4b580], ramGb: 24 }); v = M.build(s, { view: "model", family: "qwen4" })
+assert.equal(recipe(v, "Q4").action, ""); assert.equal(recipe(v, "Q2").action, "setup|q2|b580")
+// never set up: both models' recipes
+s = Object.assign(base(), { q4cards: [q4b580] }); s.installed = null; Object.assign(s.service, { active: "inactive", health: false }); v = M.build(s, {})
+assert.deepEqual(v.rows.filter(r => r.type === "recipe").map(r => r.action), ["setup|vram|b580", "setup|offload|b580", "setup|q2|b580", "setup|q4|b580"])
+// a checkout without Qwen4 (no q4cards): no Model section, as before
+v = M.build(base(), {}); assert.ok(!v.rows.some(r => r.type === "sec" && r.label === "Model"))
+// Docker: the model is chosen in .env, so no switching
+s = Object.assign(base(), { q4cards: [q4b580], saved: {} }); s.installed = Object.assign({}, s.installed, { route: "docker" }); v = M.build(s, {})
+assert.ok(!v.rows.some(r => r.type === "sec" && r.label === "Model"))
 console.log("model-test: ok")
