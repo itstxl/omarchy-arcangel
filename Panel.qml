@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -18,10 +19,10 @@ Panel {
 
   // the URL keeps a "%", "#" or "?" in the plugin's path encoded
   readonly property string cli: decodeURIComponent(String(Qt.resolvedUrl("bin/omarchy-arcangel")).replace(/^file:\/\//, ""))
-  readonly property color theme: bar ? bar.foreground : Color.foreground
-  readonly property color bg: Color.popups.background
+  readonly property color theme: Commons.Color.popups.text
+  readonly property color bg: Commons.Color.popups.background
   readonly property color surface: Util.alpha(theme, 0.06)
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color urgent: Commons.Color.urgent
   readonly property string mono: bar ? bar.fontFamily : Style.font.family
   // Nerd Font glyphs for the icon names Model.js uses
   readonly property var glyphs: ({ gpu: 0xf08ae, memory: 0xf035b, temp: 0xf050f, context: 0xf09aa, weights: 0xf01a7,
@@ -39,13 +40,14 @@ Panel {
   readonly property int edge: Style.space(8)
   readonly property int pad: gutter - edge
   readonly property int rowH: Style.space(22)
-  readonly property int groupGap: Style.space(18)
+  readonly property int groupGap: Style.space(14)
   readonly property int topGap: Style.space(12)
 
   property var snap: ({})
   property var ui: ({ view: "home", problem: "", notice: "", pollProblem: "" })
   property var queue: []
   property bool again: false
+  property bool discardPoll: false
   function draw(u) {
     try {
       return Model.build(snap, u)
@@ -62,7 +64,13 @@ Panel {
     if (moved) topTick++
   }
   function home() { nav({ view: "home" }) }
-  function stepBack(close) { if (ui.view !== "home") home(); else close() }
+  function stepBack(close) {
+    if (ui.view === "model" && ui.customSetup) {
+      nav({ customSetup: false })
+      topTick++
+    } else if (ui.view !== "home") home()
+    else close()
+  }
 
   // Keyboard: Up and Down (or Tab) move the ring through what can be clicked, in screen order; Enter clicks it
   property var clicks: []
@@ -92,7 +100,7 @@ Panel {
     if (!queue.length) return refresh()
     var args = queue.shift()
     verb.operation = args[0]
-    verb.command = ["timeout", "--kill-after=5", "60", cli].concat(args)
+    verb.command = ["timeout", "--kill-after=5", args[0] === "switch" ? "150" : "60", cli].concat(args)
     verb.running = true
   }
   function refresh() { if (poll.running) again = true; else poll.running = true }
@@ -106,27 +114,45 @@ Panel {
     case "open": run(["open"]); break
     case "enable": run(["enable", a[1]]); break
     // install.sh runs in its own terminal; the panel closes so the terminal is in front
-    case "setup": run(["setup", a[1]].concat(a[2] ? [a[2]] : [])); root.close(); break
+    case "setup":
+    case "setup-custom":
+      var args = a[0] === "setup-custom" ? ["setup", "--use-checkout", a[1]] : ["setup", a[1]]
+      run(args.concat(a[2] ? [a[2]] : []))
+      root.close()
+      break
     case "agents": nav({ view: "agents" }); break
     // another model: kept setup swapped in (and the service restarted when it ran), or its recipes to set it up
-    case "switch": run(["switch", a[1]]); home(); break
-    case "model": nav({ view: "model", family: a[1] }); break
+    case "switch":
+      if (ui.switching) break
+      focused = null
+      nav({ switching: a[1] })
+      run(["switch", a[1]])
+      break
+    case "model":
+    case "setup-source":
+      nav({ view: "model", family: a[1], customSetup: a[0] === "setup-source" })
+      if (a[0] === "setup-source") topTick++
+      break
     case "set": run(["set", a[1], decodeURIComponent(a[2])]); home(); break
     // the agent's folder, chosen in the panel's own browser: no native dialog runs inside the shell
     case "folder": nav({ view: "folder", browse: null, browseStart: snap.folder || "" }); run(["dirs", snap.folder || ""]); break
     case "browse": run(["dirs", decodeURIComponent(a[1])]); break
     case "usefolder": run(["set", "folder", decodeURIComponent(a[1])]); home(); break
-    case "home": home(); break
+    case "home": stepBack(root.close); break
     case "log": run(["log"]); root.close(); break
     case "url": Quickshell.execDetached(["omarchy-launch-browser", a[1]]); root.close(); break
     }
   }
 
   function polled(code, text) {
+    if (discardPoll) { discardPoll = false; return }
     var s = code === 0 ? Model.parse(text) : null
     var ok = !!s && !!s.service && Array.isArray(s.cards)
     if (ok) snap = s
-    ui = Object.assign({}, ui, { pollProblem: ok ? "" : "Could not read ArcAngel's state; retrying." })
+    ui = Object.assign({}, ui, {
+      pollProblem: ok ? "" : "Could not read ArcAngel's state; retrying.",
+      switching: verb.running && verb.operation === "switch" ? ui.switching : ""
+    })
   }
   Process {
     id: poll
@@ -140,6 +166,7 @@ Panel {
       if (code === 0) { try { ui = Object.assign({}, ui, { browse: JSON.parse(output) }); topTick++ } catch (e) {} }
       return next()
     }
+    if (operation === "switch" && poll.running) discardPoll = true
     if (code !== 0) {
       var m = (error || "").split("\n").filter(function(l) { return l.indexOf("arcangel: ") === 0 }).pop()
       queue = []
@@ -277,7 +304,7 @@ Panel {
                 y: parent.gap
                 width: parent.width
                 sourceComponent: ({ sec: secC, kv: kvC, meter: meterC, chips: chipsC, acts: actsC, links: linksC, error: errorC,
-                  notice: noticeC, pick: pickC, choice: choiceC, recipe: recipeC })[r.type] || textC
+                  notice: noticeC, pick: pickC, choice: choiceC, recipe: recipeC, modelChoice: modelChoiceC })[r.type] || textC
               }
 
               Component {
@@ -412,6 +439,41 @@ Panel {
                   Click { action: r.action || "" }
                 }
               }
+              Component {
+                id: modelChoiceC
+                Item {
+                  height: Style.space(46)
+                  Column {
+                    x: root.gutter
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.max(0, selectModel.x - x - Style.space(10))
+                    spacing: Style.space(2)
+                    Label {
+                      width: parent.width
+                      elide: Text.ElideRight
+                      text: r.name || ""
+                      color: root.ink
+                      font.bold: !!r.on
+                    }
+                    Label {
+                      width: parent.width
+                      elide: Text.ElideRight
+                      text: r.note || ""
+                      color: root.labelTone
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+                  Btn {
+                    id: selectModel
+                    anchors.right: parent.right
+                    anchors.rightMargin: root.gutter
+                    anchors.verticalCenter: parent.verticalCenter
+                    label: r.label || ""
+                    action: r.action || ""
+                    primary: (r.action || "").indexOf("switch|") === 0
+                  }
+                }
+              }
               // a setup from cards.tsv: its name, what it is, its facts, and Switch or Set up (none for the one in use)
               Component {
                 id: recipeC
@@ -425,7 +487,7 @@ Panel {
                     color: r.on ? root.surface : "transparent"
                     border.width: 1
                     border.color: r.on ? Util.alpha(root.ink, 0.35) : root.ruleTone
-                    radius: 2
+                    radius: Style.space(4)
                     Column {
                       id: col
                       x: root.pad
@@ -491,6 +553,7 @@ Panel {
     property string action
     anchors.fill: parent
     enabled: action !== ""
+    hoverEnabled: enabled
     cursorShape: Qt.PointingHandCursor
     onClicked: root.activate(action)
     Component.onCompleted: root.clicks.push(click)
@@ -501,10 +564,10 @@ Panel {
     Rectangle {
       anchors.fill: parent
       anchors.margins: -Style.space(3)
-      visible: root.focused === click
+      visible: click.containsMouse || root.focused === click
       color: Util.alpha(root.ink, 0.08)
-      radius: 2
-      border.width: 1
+      radius: Style.space(4)
+      border.width: root.focused === click ? 1 : 0
       border.color: root.ink
     }
   }
@@ -522,8 +585,9 @@ Panel {
     width: implicitWidth
     height: implicitHeight
     color: primary ? root.ink : "transparent"
-    border.width: primary ? 0 : halt ? 2 : 1
-    border.color: halt ? root.alertTone : root.ink
+    radius: Style.space(4)
+    border.width: primary ? 0 : 1
+    border.color: halt ? root.alertTone : root.ruleTone
     opacity: action === "" ? 0.5 : 1
     Label {
       id: btnText
@@ -542,8 +606,16 @@ Panel {
       x: root.pad
       width: parent.width - 2 * root.pad
       height: nm.implicitHeight
-      Label { id: nm; text: h.name; color: root.ink; font.pixelSize: Style.font.title }
       Label {
+        id: nm
+        width: Math.max(0, runState.x - Style.space(8))
+        elide: Text.ElideRight
+        text: h.name
+        color: root.ink
+        font.pixelSize: Style.font.title
+      }
+      Label {
+        id: runState
         anchors.right: parent.right
         anchors.baseline: nm.baseline
         text: h.state || ""

@@ -10,17 +10,19 @@ A bar widget for [ArcAngel](https://github.com/itstxl/arcangel), the SYCL engine
 omarchy plugin add https://github.com/itstxl/omarchy-arcangel --enable
 ```
 
-Open ArcAngel in the bar. If ArcAngel is not installed yet, the panel offers the setups for your card and runs ArcAngel's own `install.sh` in a terminal. It clones ArcAngel into `~/.local/src/arcangel` first if there's no checkout, at a fixed commit (the stable release v1.2.1, checked before anything runs), so a later change to ArcAngel never runs without a new version of this plugin. An existing checkout is used as it is. The installer asks for your password only to install packages. Nothing in the plugin runs as root.
+Open ArcAngel in the bar and choose a model under **Models**. Managed setup checks out the pinned ArcAngel v1.2.1 commit in a fresh private directory under `${XDG_DATA_HOME:-~/.local/share}/arcangel/omarchy-sources/`, verifies the revision and checkout, then runs its installer in a terminal. This applies to upgrades from earlier plugin installs too. The service runs from the resulting directory, so keep the checkout that it uses.
+
+To set up from your own checkout, open a model's setup page and choose **Use an existing checkout…**, then select a recipe. The terminal shows the checkout path and asks you to type `yes` before running its installer. This is also the setup path for a service already using a Docker Compose project. The installer may ask for your password to install packages.
 
 ## What it does
 
-- **Two models.** Inkling 2 Mini (Thinking Machines Lab) and Qwen4-35B-A3B (Qwen; its experts stay in system RAM with a cache on the card, so it wants 32 GB of RAM or more). The **Model** section marks the one in use. A model you haven't set up yet shows **Set up ›**, which lists its recipes for your card. `install.sh` keeps a single config, so the plugin keeps a copy of each model's config in `~/.local/state/omarchy/arcangel/models/`; once both are set up, **Switch** swaps the config back in and restarts the service if it was running, with no reinstall. If you run ArcAngel through Docker, its `.env` chooses the model and the panel doesn't switch.
-- **The recipes for your card.** The recipes come from ArcAngel's `cards.tsv` (Inkling) and `cards-qwen4.tsv` (Qwen4), so the panel and the installer always agree. The card is detected the same way `install.sh` detects it. Inkling has two setups per card, and a third with two of the same card:
+- **Two models.** The **Models** section shows Inkling 2 Mini and Qwen4-35B-A3B, marks the selected model, and puts **Switch** beside the other model once its recipe has been saved. Use **Set up** the first time and **Configure** to change the selected model's recipe. The plugin remembers each model's last recipe, so switching uses the files already on disk. It reloads a running service and leaves a stopped service stopped.
+- **The recipes for your card.** The panel reads ArcAngel's `cards.tsv` (Inkling) and `cards-qwen4.tsv` (Qwen4) when a checkout is available. Managed setup uses the pinned release's installer. The card is detected the same way `install.sh` detects it. Inkling has two setups per card, and a third with two of the same card:
   - **Full VRAM**: everything on the card, with speculative decoding. This is the fastest setup.
   - **Offload**: a larger quant, with some experts in system RAM. It's slower and needs about 32 GB of RAM, so it isn't offered on machines with less.
   - **Two cards** (experimental): the model split across both cards, a larger quant with more context. It's only offered when the machine has two of the same card; the memory meter then counts both cards.
 
-  Qwen4 has **Q2** (the faster quant) and **Q4** (better answers, about 90% of Q2's speed, 48 GB of RAM recommended). With two of the same card, each also comes in a two-card version (experimental; ArcAngel's nightly branch). A recipe isn't offered on a machine with less RAM than it needs.
+  Qwen4 has **Q2** (the faster quant) and **Q4** (better answers, about 90% of Q2's speed, 48 GB of RAM recommended). With two of the same card and an existing checkout that supports it, each also comes in an experimental two-card version. A recipe isn't offered on a machine with less RAM than it needs.
 
   The setup in use is marked, and the others can be switched to with one click (`install.sh --model … --setup …`).
 - **Start, Stop, Start at login.** These control the `arcangel` systemd user service. The bar icon is dim while stopped, breathes while the model loads, is lit once the server answers and turns red if the service failed. **Log** follows the service's journal in a terminal.
@@ -32,20 +34,20 @@ Open ArcAngel in the bar. If ArcAngel is not installed yet, the panel offers the
 
   The speed figures come from the server's `GET /stats`.
 - **Agents.** OpenCode, pi, omp, Crush and Hermes open in a terminal in the folder you pick, pointed at `http://127.0.0.1:8082/v1`. Nothing in their own config is changed: each gets the endpoint through its environment or a config file under `~/.local/state/omarchy/arcangel/agents/`. Right-click the bar icon to open the chosen agent directly. Claude Code and Codex aren't offered, because they need the Anthropic and Responses APIs and ArcAngel serves only OpenAI chat completions.
-- **Docker.** If you run ArcAngel through its Docker route, the panel sees the server answering, shows its speed and offers Open. Start and Stop stay with Docker.
+- **Docker.** When the ArcAngel systemd user service runs a Compose project, **Switch** restores the saved model settings for that project and keeps its other Compose settings. Set up each model once in that project. Containers started outside that service are managed from their original Compose project.
 
 ## Requirements
 
 - Omarchy with its shell and bar.
 - An Intel Arc card listed in ArcAngel's `cards.tsv`: B570, B580, Pro B50, Pro B60, Pro B70 or a Lunar Lake 140V.
-- `jq`, `curl` and `git`. The installer brings everything else.
+- `jq`, `curl`, `git` and `flock` (from util-linux). The installer brings everything else.
 - For speed readings, an ArcAngel server from 2026-11-29 or later (the version with `/stats`).
 
 ## From a shell
 
 ```bash
 bin/omarchy-arcangel snapshot              # what the panel draws, as JSON
-bin/omarchy-arcangel setup vram|offload|dual|q2|q4|q2-dual|q4-dual   # install.sh for the detected card, in a terminal
+bin/omarchy-arcangel setup [--use-checkout] vram|offload|dual|q2|q4|q2-dual|q4-dual
 bin/omarchy-arcangel switch inkling|qwen4  # the other model's kept setup, restarted if it ran
 bin/omarchy-arcangel start | stop | restart
 bin/omarchy-arcangel enable on|off         # start at login
@@ -72,7 +74,8 @@ checkout to remove those too (add `--models` to delete the model).
 | `bin/omarchy-arcangel` | The backend, one bash file: reads ArcAngel's setup, the service, `/stats` and the card's sensors |
 | `Model.js` | Pure functions: the snapshot in, the view out |
 | `Panel.qml` | Draws the view and runs the backend's verbs |
-| `test/model-test.js` | `node test/model-test.js`: every state of the panel |
+| `test/model-test.js` | `node test/model-test.js` exercises panel states and actions |
+| `test/backend-test.sh` | `bash test/backend-test.sh` checks setup and switching with isolated service and installer fixtures |
 
 ## Credits
 

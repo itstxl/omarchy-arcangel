@@ -120,7 +120,7 @@ function hero(s) {
   var chips = []
   var q = family(s) === "qwen4"
   if (c) chips.push({ icon: "gpu", text: (i && (i.setup === "dual" || i.tp) ? "2 × " : "") + c.name })
-  if (i) {
+  if (i && i.model) {
     chips.push({ icon: "weights", text: (i.model || "").replace(/^(Inkling-2-Mini|Qwen4-35B-A3B)-/, "").replace(/-\d{5}-of-\d{5}/, "").replace(/\.gguf$/, "") })
     if (i.ctx) chips.push({ icon: "context", text: ctx(i.ctx) })
     if (i.kv) chips.push({ icon: "memory", text: i.kv + "-bit KV" })
@@ -129,7 +129,7 @@ function hero(s) {
     if (i.setup === "offload") chips.push({ icon: "", text: "offload" })
     if (i.setup === "dual" || i.tp) chips.push({ icon: "", text: "two cards · experimental" })
   }
-  return { name: MODEL_NAMES[family(s)], chips: chips, state: STATE_TEXT[st], tone: st === "failed" ? "alert" : st === "ready" || st === "external" ? "ink" : "label" }
+  return { name: i && i.route && !i.family ? "ArcAngel" : MODEL_NAMES[family(s)], chips: chips, state: STATE_TEXT[st], tone: st === "failed" ? "alert" : st === "ready" || st === "external" ? "ink" : "label" }
 }
 
 function statsRows(s) {
@@ -195,27 +195,20 @@ function recipeRows(s, c, fam) {
   return rows
 }
 
-// the models: the one running marked; another set up before switches at once (its setup kept), else Set up › shows its
-// recipes. None for Docker, whose model is chosen in the checkout's .env.
-function modelRows(s, c) {
-  var rows = [], i = s.installed || {}, cur = family(s)
-  if (i.route) return rows
-  ;["inkling", "qwen4"].forEach(function(f) {
-    if (f === "qwen4" && !recipesFor(s, c, f).length) return
-    var on = f === cur, k = (s.saved || {})[f], facts = [], note = MODEL_NOTES[f], label = "", action = ""
-    if (k) {
-      facts.push({ icon: "weights", text: (k.model || "").replace(/^(Inkling-2-Mini|Qwen4-35B-A3B)-/, "").replace(/-\d{5}-of-\d{5}/, "").replace(/\.gguf$/, "") })
-      if (k.ctx) facts.push({ icon: "context", text: ctx(k.ctx) + " context" })
-      if (k.kv) facts.push({ icon: "memory", text: k.kv + "-bit KV" })
-      if (k.tp) facts.push({ icon: "", text: "two cards" })
+function modelRows(s, ui, st) {
+  var i = s.installed || {}
+  if (i.route && (i.route !== "docker" || !s.dockerManaged)) return []
+  return ["inkling", "qwen4"].map(function(f) {
+    var on = !!s.installed && (i.family || (i.route ? "" : "inkling")) === f
+    var saved = (s.saved || {})[f]
+    var detail = on ? "Selected" : saved ? saved.present ? "Ready to switch" : "Model file missing" : "Set up required"
+    var canChange = !ui.switching && st !== "stopping" && st !== "external"
+    return {
+      type: "modelChoice", name: MODEL_NAMES[f], note: ui.switching === f ? "Switching…" : detail, on: on,
+      label: on || (saved && saved.present) ? (on ? "Configure" : "Switch") : "Set up",
+      action: !canChange ? "" : !on && saved && saved.present ? "switch|" + f : "model|" + f
     }
-    if (!on) {
-      if (k && k.present) { label = "Switch"; action = "switch|" + f }
-      else { label = "Set up ›"; action = "model|" + f; if (k) note = "its model file is gone: set it up again" }
-    }
-    rows.push({ type: "recipe", name: MODEL_NAMES[f], note: note, facts: facts, on: on, label: label, action: action })
   })
-  return rows.length > 1 ? rows : []
 }
 
 function agentRows(s) {
@@ -236,33 +229,20 @@ function homeView(s, ui) {
   else if (ui.pollProblem) rows.push({ type: "error", label: ui.pollProblem })
   if (ui.notice) rows.push({ type: "notice", label: ui.notice })
 
-  if (!s.repo && !s.installed) {
-    rows.push({ type: "text", label: "ArcAngel runs Inkling 2 Mini and Qwen4-35B-A3B on Intel Arc cards with its own SYCL engine. Set up clones it into ~/.local/src/arcangel, builds it for your card, downloads the model and adds a systemd user service. It asks for your password only to install packages." })
-  }
-  if (!c) {
-    rows.push({ type: "error", label: s.repo ? "No supported Intel Arc card found (cards.tsv lists the B570, B580, B50, B60, B70 and 140V)." : "No ArcAngel checkout yet: Set up clones one, then detects the card." })
-    if (!s.repo) rows.push({ type: "acts", items: [{ label: "Set up ArcAngel ›", action: "setup|vram|", primary: true }] })
-    return v
-  }
-
-  v.hero = hero(s)
-  if (st === "none") {
-    rows.push({ type: "sec", label: "Inkling 2 Mini on the " + c.name })
-    rows = rows.concat(recipeRows(s, c, "inkling"))
-    var qr = recipeRows(s, c, "qwen4")
-    if (qr.length) { rows.push({ type: "sec", label: "Qwen4-35B-A3B on the " + c.name }); rows = rows.concat(qr) }
-    v.rows = rows
-    return v
-  }
+  if (s.installed || st !== "none") v.hero = hero(s)
 
   var acts = []
   if (st === "ready" || st === "external") acts.push({ label: "Open " + (AGENT_NAMES[s.agent] || "agent") + " ›", action: s.agent ? "open" : "", primary: true })
   if (st === "stopped" || st === "failed") acts.push({ label: st === "failed" ? "Start again" : "Start", action: "start", primary: true })
   if (st === "ready" || st === "loading") acts.push({ label: "Stop", action: "stop", halt: true })
-  if (st === "failed") acts.push({ label: "Log", action: "log" })
-  rows.push({ type: "acts", items: acts })
-  if (st === "loading") rows.push({ type: "text", label: "Loading takes about a minute: the weights go to the card and the kernels warm up." })
-  if (st === "external") rows.push({ type: "text", label: "A server answers on port " + (s.service || {}).port + " but the arcangel service is not running it (Docker, or started by hand), so Start and Stop are not offered here." })
+
+  if (acts.length && !ui.switching) rows.push({ type: "acts", items: acts })
+  var models = modelRows(s, ui, st)
+  if (models.length) {
+    rows.push({ type: "sec", label: "Models" })
+    Array.prototype.push.apply(rows, models)
+  }
+  if (st === "external") rows.push({ type: "text", label: "Manage this server from the terminal or Compose project that started it." })
 
   if (st === "ready" || st === "external") {
     var sr = statsRows(s)
@@ -273,13 +253,11 @@ function homeView(s, ui) {
     var gr = gpuRows(s)
     if (gr.length) { rows.push({ type: "sec", label: "Card" }); rows = rows.concat(gr) }
   }
-  rows.push({ type: "sec", label: "Agent" })
-  rows = rows.concat(agentRows(s))
-  var mr = modelRows(s, c)
-  if (mr.length) { rows.push({ type: "sec", label: "Model" }); rows = rows.concat(mr) }
-  rows.push({ type: "sec", label: "Setup" })
-  rows = rows.concat(recipeRows(s, c))
-  rows.push({ type: "links", items: [
+  if (st !== "none") {
+    rows.push({ type: "sec", label: "Agent" })
+    rows = rows.concat(agentRows(s))
+  }
+  if (s.installed || st === "failed") rows.push({ type: "links", items: [
     { label: (s.service || {}).enabled ? "Starts at login ✓" : "Start at login", action: "enable|" + ((s.service || {}).enabled ? "off" : "on") },
     { label: "Log", action: "log" }, { label: "Site", action: "url|https://github.com/itstxl/arcangel" }] })
   v.rows = rows
@@ -311,14 +289,36 @@ function folderView(s, ui) {
   return { title: "ARCANGEL", back: true, where: "Folder", mark: mark(s), rows: rows }
 }
 
-// a model not set up yet: its recipes for the card, each a Set up
 function modelView(s, ui) {
   var f = ui.family === "qwen4" ? "qwen4" : "inkling", c = card(s), rows = []
+  var docker = !!(s.installed || {}).route
+  var custom = docker || !!ui.customSetup
   var v = { title: "ARCANGEL", back: true, where: MODEL_NAMES[f], mark: mark(s), rows: rows }
   if (ui.problem) rows.push({ type: "error", label: ui.problem })
-  rows.push({ type: "text", label: MODEL_NOTES[f] + ". Set up runs ArcAngel's installer in a terminal: it downloads the model (and builds the engine if needed); the current model's setup is kept for switching back." })
-  if (!c) return v
-  v.rows = rows.concat(recipeRows(s, c, f))
+  if (custom) {
+    rows.push({ type: "text", label: docker
+      ? "Set up in the existing Docker project. Confirm its checkout in the terminal."
+      : "Confirm this checkout in the terminal: " + s.repo })
+  } else {
+    rows.push({ type: "text", label: "Setup runs the pinned ArcAngel release in a terminal." })
+  }
+  if (!c && s.repo) {
+    rows.push({ type: "text", label: "The installer will detect your Intel Arc card." })
+  }
+  var recipes = c ? recipeRows(s, c, f) : []
+  if (!recipes.length && !custom) {
+    rows.push({ type: "acts", items: [{ label: "Detect card and set up", action: "setup|" + (f === "qwen4" ? "q2" : "vram") + "|", primary: true }] })
+  }
+  recipes.forEach(function(r) {
+    if (custom && r.action) r.action = r.action.replace(/^setup\|/, "setup-custom|")
+    if (!custom && /^q[24]-dual$/.test(r.action.split("|")[1] || "")) {
+      r.action = ""
+      r.unfit = "Requires a checkout with Qwen4 dual-card support."
+    }
+    rows.push(r)
+  })
+  if (!custom && s.repo) rows.push({ type: "links", items: [{ label: "Use an existing checkout…", action: "setup-source|" + f }] })
+  if (custom && !recipes.length) rows.push({ type: "text", label: "No recipes for this model were found in the checkout." })
   return v
 }
 
