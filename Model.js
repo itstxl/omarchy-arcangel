@@ -150,7 +150,7 @@ function statsRows(s) {
 function gpuRows(s) {
   var g = s.gpu || {}, c = card(s), rows = []
   if (c && g.vramUsedGb) {
-    var n = (s.installed || {}).setup === "dual" ? 2 : 1, cap = c.vram * n
+    var i = s.installed || {}, n = (i.setup === "dual" || i.tp) ? 2 : 1, cap = c.vram * n
     rows.push({ type: "meter", label: n === 2 ? "memory, both cards" : "card memory", value: gb(g.vramUsedGb) + " / " + cap + " GB",
       frac: Math.min(1, g.vramUsedGb / cap) })
   }

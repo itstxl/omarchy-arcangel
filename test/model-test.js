@@ -107,6 +107,11 @@ assert.ok(!recipe(v, "Q2, two cards"))  // one card
 s.detectedCount = 2; s.installed.tp = true; v = recipes(s, "qwen4", true)
 assert.ok(recipe(v, "Q4, two cards").on); assert.ok(!recipe(v, "Q4").on); assert.equal(recipe(v, "Q2, two cards").action, "setup-custom|q2-dual|b580")
 assert.equal(recipe(recipes(s, "qwen4"), "Q2, two cards").action, "")
+// Qwen4 on two cards (tp): the memory meter counts both cards, as with Inkling's dual setup
+s.gpu = Object.assign({}, s.gpu, { vramUsedGb: 21.9 }); v = M.build(s, {})
+assert.equal(v.rows.find(r => r.type === "meter" && r.label === "memory, both cards").value, "21.9 GB / 24 GB")
+s.installed.tp = false; v = M.build(s, {})
+assert.equal(v.rows.find(r => r.type === "meter" && r.label === "card memory").value, "21.9 GB / 12 GB")
 // too little RAM for Q4
 s = Object.assign(base(), { q4cards: [q4b580], ramGb: 24 }); v = M.build(s, { view: "model", family: "qwen4" })
 assert.equal(recipe(v, "Q4").action, ""); assert.equal(recipe(v, "Q2").action, "setup|q2|b580")
